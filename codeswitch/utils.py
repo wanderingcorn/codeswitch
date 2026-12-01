@@ -94,6 +94,8 @@ def duration_loss(dur_logits, dur_labels, weights):
     """Duration loss, learned only where a switch occurs. dur_logits (..., N_DUR), dur_labels in {0,1,2,3, IGNORE}.
     Targets: switch=1 -> class-1 (0..2); everything else (no switch, no label) -> IGNORE.
     CE (class-weighted, label-smoothed) on logits[:, 1:] + EMD on the cumulative distribution (ordinal)."""
+    if C.LAMBDA_DUR == 0:
+        return dur_logits.sum() * 0.0
     lg = dur_logits.reshape(-1, dur_logits.size(-1))[:, 1:]
     y = dur_labels.reshape(-1)
     tgt = torch.where(y > 0, y - 1, torch.full_like(y, C.IGNORE))

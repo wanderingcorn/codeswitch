@@ -17,4 +17,9 @@ all_qwen_5k_dur02   qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=5000   QWEN_EPO
 all_xlmr_8k_dur02_win8      xlmr        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   EPOCHS=4 LAMBDA_DUR=0.2 MAX_LEN=8
 all_xlmr_8k_dur02_win16     xlmr        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   EPOCHS=4 LAMBDA_DUR=0.2 MAX_LEN=16
 all_xlmr_8k_dur02_win32     xlmr        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   EPOCHS=4 LAMBDA_DUR=0.2 MAX_LEN=32
-all_qwen_8k_dur00         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0
+all_qwen_8k_dur00         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0 USE_AMP=False
+all_qwen_8k_dur008         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0.08 USE_AMP=False
+all_qwen_8k_dur005         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0.05 USE_AMP=False
+all_qwen_8k_dur002         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0.02 USE_AMP=False
+all_qwen_8k_dur005_seed1         qwen        PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=3 LAMBDA_DUR=0.05 SEED=1 USE_AMP=False
+all_qwen_8k_dur02_LoRA           qwen       PAIR_SEL="all" MAX_CONV_PER_PAIR=8000   QWEN_EPOCHS=6 LAMBDA_DUR=0.2 QWEN_BATCH_SIZE=16 USE_LORA=True GRAD_CKPT=False USE_AMP=False
