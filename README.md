@@ -1,151 +1,127 @@
-# codeswitch: Predictive Multitask Learning for Streaming Code-Switching
+# codeswitch: predicting code-switches while typing
 
-CS6140 Group Project (Team 6), Northeastern University, Khoury College of Computer Sciences, Seattle.
+CS6140 Team 6, Northeastern University. Given only the text typed so far, predict at every stopping point:
 
-Given only the text typed so far, **will the next unit switch language, and how long will the new-language run last?** This repository trains and compares an encoder-only model (XLM-R) and a decoder-only model (Qwen3) on the SwitchLingua code-switching corpus, with simple baselines for reference.
+| Head | Target |
+|---|---|
+| **Switch** | binary: is the **next** unit in a different language? |
+| **Duration** | `1` new-language run of 1–2 units · `2` 3–7 units · `3` ≥8 units |
 
-Status: Project Update 1 (three language pairs: Hindi-English, Cantonese-English, Spanish-English).
+Language IDs only generate labels; they are never model inputs. Units: Han/kana = 1 character, all other scripts = 1 whitespace-separated word; punctuation/numbers stay in context and inherit the previous unit's labels.
 
-## Task
+**Data**: [SwitchLingua_text](https://huggingface.co/datasets/Shelton1013/SwitchLingua_text) (synthetic), 12 pairs (L1–English): hi, yue, es, ar, de, vi, ja, ko, fr, ru, it, zh. Save as `SwitchLingua_text.csv` in the repo root. Unparseable conversations are listed in `parse_failed_conversations.txt`.
 
-At every stopping point of a sentence (after a unit, or after a punctuation mark or number) the model sees only the prefix and predicts two things with a shared encoder and two heads:
+## Models
 
-| Head | Target | Meaning |
-|---|---|---|
-| Switch | binary | does the **next** unit have a different language than the current one? |
-| Duration | 4 classes | `0` = no switch; `1` = new-language run of 1-2 units; `2` = 3-7 units; `3` = 8 or more units |
+- **Baselines**: B0 always/never switch · B1 lookup (language, run length, trailing punctuation) · B2 char n-gram TF-IDF + LR.
+- **XLM-R** (`xlm-roberta-base`): prefix + `<mask>`; both heads read the mask state.
+- **Qwen3** (`Qwen3-0.6B-Base`, full fine-tune; or `Qwen3-4B-Base` + LoRA): causal mask gives all stopping-point predictions in one pass per sentence.
 
-Language IDs are used only to **generate** the labels. They are never model inputs. At evaluation the duration is read only from classes 1-3, and duration accuracy is computed only at positions where a switch really occurs.
+Loss: switch CE + `LAMBDA_DUR` × duration CE (label smoothing, optional ordinal EMD). Class weights handle imbalance; fp16 AMP on CUDA.
 
-Units: Han characters and kana count as one unit each; all other scripts use whitespace-separated words. Punctuation and numbers stay in the context and inherit the labels of the preceding unit.
+## Pipeline
 
-## Data
-
-SwitchLingua text corpus (synthetic, LLM-generated code-switched conversations; no intra-word switches):
-https://huggingface.co/datasets/Shelton1013/SwitchLingua_text
-
-Download it and save it as `SwitchLingua_text.csv` in the project root (or change `DATA_PATH` in `codeswitch/config.py`). Conversations that fail to parse are listed in `parse_failed_conversations.txt`.
-
-The active pairs are set in `codeswitch/config.py` (`PAIRS`). Uncomment a line there to enable another pair.
+1. **LID annotation** (`run.py --model annotate`, run once, cached in `annotations/<pair>.jsonl`): hi-en → bhasha-lid-indic-v2; zh/yue/ja/ko/ar/ru-en → script rule; es/fr/it/de/vi-en → MixLID.
+2. **Split by conversation**: fixed test set of 800 conversations per pair (`TEST_SEED=2024`, never change), rest split 90/10 train/val.
+3. **Train**, best epoch chosen by switch PR-AUC + duration macro-F1 on val.
+4. **Threshold**: switch threshold maximising F1 on val, applied unchanged to test.
 
 ## Repository layout
 
 ```
-pipeline.ipynb        main notebook: pipeline, results, commentary
+run.py              one job: annotate | baselines | xlmr | qwen
+grid.txt            experiment grid (name, model, KEY=VALUE overrides)
+sweep.sbatch        SLURM array job over grid.txt
+pipeline.ipynb      small-scale end-to-end check (MacBook)
+compare.ipynb       reads out/*/ and compares sweep results
+out/<name>/         results, test_results, test_by_pair.csv, history, config, curves.png, model/
 codeswitch/
-  config.py           hyperparameters, language pairs, paths
-  utils.py            device, seeding, memory monitoring, class weights
-  lid.py              unit segmentation + language identification
-  data.py             corpus loading, split by conversation, example generation
-  metrics.py          score / per-pair score / result tables
-  baselines.py        B0 prior, B1 lookup table, B2 char n-gram + logistic regression
-  trainer.py          shared training loop (differential learning rates, best-epoch restore)
-  xlmr.py             XLM-R dataset, model, evaluate, predict
-  qwen.py             Qwen3 dataset, model, evaluate, predict
-requirements.txt
-LICENSE               MIT
+  config.py         all settings (overridable via --set)
+  lid.py data.py    segmentation, LID, labels, splits
+  xlmr.py qwen.py baselines.py trainer.py metrics.py plots.py store.py utils.py
+  eval_switch.py    TP/FP/FN/TN analysis on test conversations
+  audit.py          per-stop label inspection
+  demo.py           interactive demo
 ```
 
 ## Setup
 
-Tested with Python 3.12.
-
 ```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The notebook picks the available device automatically (it was run on Apple Silicon, `mps`).
+Device is picked automatically: CUDA → MPS → CPU.
 
-## How to run
+## HPC (V100-32GB): labeling and training
 
-1. Put `SwitchLingua_text.csv` in the project root.
-2. Open `pipeline.ipynb` and run the cells in order:
-   0. setup and seed
-   1. segmentation and language-ID self-test
-   2. load the corpus and print the corpus report
-   3. split by conversation and build prefix examples
-   4. baselines (B0, B1, B2)
-   5. XLM-R training and evaluation
-   6. Qwen3 training and evaluation
-   7. comparison table; results are saved to `results.json`
-3. Change settings in `codeswitch/config.py`; the notebook uses `%autoreload`, so edits apply when you re-run.
+```bash
+python -u run.py --name ann_all --model annotate --set PAIR_SEL="all" ANN_ALL=True
+python -u run.py --name all_qwen_8k_dur02 --model qwen \
+    --set PAIR_SEL="all" MAX_CONV_PER_PAIR=8000 QWEN_EPOCHS=3 LAMBDA_DUR=0.2
+sbatch sweep.sbatch      # set --array to the line numbers of grid.txt to run
+```
 
-## Method in brief
+Qwen3-4B (LoRA): `QWEN_NAME="Qwen/Qwen3-4B-Base" USE_LORA=True GRAD_CKPT=False QWEN_LR=1e-4 QWEN_BATCH_SIZE=8 QWEN_EPOCHS=2`.
 
-- **Language ID:** Cantonese and Hindi use a script rule (Han/Devanagari = L1, Latin = English). Spanish uses word-frequency scoring (`wordfreq`) with ambiguous words resolved from the nearest determined neighbours. Latinized Hindi is not detected yet (to do).
-- **Split:** 10% of each pair's conversations are held out for validation. Splitting is by conversation, so sentences of one conversation never appear in both sets.
-- **XLM-R:** input is the prefix followed by a `<mask>` position; the two heads read that position. Negative examples are down-sampled (keep fraction `KEEP_NEG = 0.3`), with class weights computed on the down-sampled set and length-bucketed batches. Validation is never down-sampled.
-- **Qwen3:** one sentence per sample. The causal mask gives predictions for every stopping point in one forward pass. The sentence is split at stopping points and each chunk tokenized separately, with labels on the last token of each chunk. Embeddings are frozen. The duration loss adds label smoothing and an ordinal L1 term.
-- **Loss:** switch cross-entropy + `LAMBDA_DUR` (3) x duration cross-entropy + ordinal L1 penalty (`LAMBDA_ORD` = 0.5) on switch positions.
-- **Baselines** (each trained per pair on the same split): B0 always predicts a switch; B1 is a lookup table on current language, run length and trailing punctuation; B2 is TF-IDF on the last 6 characters with logistic regression.
+Common overrides: `PAIR_SEL`, `MAX_CONV_PER_PAIR`, `LAMBDA_DUR`, `LAMBDA_EMD`, `EPOCHS`, `QWEN_EPOCHS`, `MAX_LEN`, `SEED`, `QWEN_NAME`, `USE_LORA`.
 
-## Key settings (`codeswitch/config.py`)
+## MacBook (M1 Pro 32GB): code testing and live demo
 
-| Setting | XLM-R | Qwen3 |
-|---|---|---|
-| Model | `xlm-roberta-base` | `Qwen/Qwen3-0.6B-Base` |
-| Epochs | 5 | 4 |
-| Batch size | 32 | 16 |
-| Learning rate (encoder / heads) | 3e-5 / 1e-3 | 1e-5 / 1e-4 |
-| Max length | 128 | 256 |
+Copy `annotations/`, `SwitchLingua_text.csv` and a finished `out/<name>/` (with `model/`) from HPC.
 
-Shared: seed 42, up to 1,000 conversations per pair, validation fraction 0.1.
+```bash
+# quick test (or run pipeline.ipynb)
+python run.py --name smoke --model xlmr \
+  --set PAIR_SEL='["ja-en","ko-en"]' MAX_CONV_PER_PAIR=40 N_TEST_CONV=20 EPOCHS=1 BATCH_SIZE=32 NUM_WORKERS=1
 
-## Results (validation set, best epoch)
+# live demo: random test conversations, then type any prefix
+python -m codeswitch.demo --run out/all_qwen_8k_dur02 [--first-language Spanish] [--cs-type X] [--n 10] [--seed 0]
+#   :new  new conversations   :filter  change filter   :q  quit
 
-Data: 198,006 training and 21,844 validation examples (9.5% positive) over the three pairs.
+# error analysis
+python -m codeswitch.eval_switch out/all_qwen_8k_dur02 --n 50 [--thr 0.6]
+python -m codeswitch.audit yue-en#65198 [--turn 3]
+```
 
-**Switch F1**
+In notebooks on macOS set `C.DL_WORKERS = 0`.
 
-| Model | hi-en | yue-en | es-en | pooled |
+## Results (test set, all 12 pairs pooled, ~9.6k conversations)
+
+Train: 79.7k conversations, 5.4M examples (12.2 % positive).
+
+| Model | Switch PR-AUC | Switch P / R / F1 | Dur. macro-F1 | Dur. acc |
 |---|---|---|---|---|
-| B0 always-switch | 0.138 | 0.172 | 0.213 | - |
-| B1 lookup | 0.310 | 0.417 | 0.361 | - |
-| B2 char n-gram LR | 0.388 | 0.350 | 0.469 | - |
-| XLM-R | 0.673 | 0.569 | 0.651 | 0.617 |
-| Qwen3-0.6B | 0.697 | 0.606 | 0.700 | 0.658 |
+| B0 always-switch | – | 0.123 / 1.000 / 0.219 | 0.192 | 0.405 |
+| B1 lookup | – | 0.354 / 0.494 / 0.413 | 0.319 | 0.432 |
+| B2 char n-gram LR | – | 0.336 / 0.773 / 0.468 | 0.516 | 0.553 |
+| XLM-R base | 0.811 | 0.716 / 0.749 / 0.732 | 0.618 | 0.639 |
+| Qwen3-0.6B | 0.814 | 0.725 / 0.744 / 0.734 | 0.614 | 0.635 |
+| **Qwen3-4B (LoRA)** | **0.831** | **0.746 / 0.754 / 0.750** | **0.628** | **0.648** |
 
-**Duration accuracy** (at true switch positions)
+8,000 conversations/pair, `LAMBDA_DUR=0.2`. V100 wall time: XLM-R 253 min, Qwen3-0.6B 161 min, Qwen3-4B 380 min.
 
-| Model | hi-en | yue-en | es-en | pooled |
-|---|---|---|---|---|
-| XLM-R | 0.596 | 0.598 | 0.587 | 0.594 |
-| Qwen3-0.6B | 0.570 | 0.575 | 0.527 | 0.559 |
-
-Notes: the best epoch (epoch 2 for both models) is chosen on the validation set and there is no separate test set, so scores are slightly optimistic. Each setting is a single run with seed 42.
+- `LAMBDA_DUR` 0.2–1.0: no meaningful change (switch F1 0.725–0.734).
+- Multitask: duration is learned at no cost to switch.
+- Variance across pairs: no meaningful gap between XLM-R base and Qwen3-0.6B.
+- False alarms are mostly intra-sentential.
+- Data size, Qwen3-0.6B at 2k / 5k / 8k conversations per pair: PR-AUC 0.796 / 0.810 / 0.814.
+- XLM-R context window 8 / 16 / 32 / 128 tokens: switch F1 0.693 / 0.727 / 0.731 / 0.732.
+- Seed 42 vs 1 (Qwen3-0.6B): PR-AUC 0.814 vs 0.814.
 
 ## Known limitations
 
-- The corpus is synthetic.
-- Labels come from heuristics: Hindi data contain Latinized Hindi that the script rule labels as English, and the Spanish scorer is not yet validated against gold labels.
-- Units are characters for Han script but words elsewhere, so duration bins are not directly comparable across pairs.
-- No multitask vs switch-only comparison yet.
-
-## Roadmap
-
-- Tune hyperparameters, add a held-out test split, repeat runs with several seeds.
-- Detect Latinized Hindi and validate Spanish labels (for example against LinCE gold language IDs).
-- Compare imbalance handling: weighted cross-entropy, focal and dice losses, tuned thresholds.
-- Extend to the remaining language pairs and report per-pair F1 and its spread across pairs.
-- Word-by-word streaming demo (next-switch probability and anticipated duration).
+- Synthetic corpus; labels come from LID models/heuristics, not human annotation.
+- Units are characters for Han/kana but words elsewhere, so duration bins are not directly comparable across pairs.
+- Saved model `out/all_qwen_8k_dur02/model` is only available in local laptop. Accessible upon requested.
 
 ## Team
 
-| Member | Contribution |
-|---|---|
-| Suoang Lu | Labeling: unit segmentation, language ID, switch and duration labels, data pipeline |
-| Vivida Siddegowda Mallesh | XLM-R model: prefix input, two heads, training and evaluation |
-| Dhanush Murdur Hemanth | Qwen3 model: chunked tokenization, heads, training and evaluation |
-| Faizan Ahmed | Baselines (B0, B1, B2), evaluation and result tables, report and documentation |
+Suoang Lu, Vivida Siddegowda Mallesh, Dhanush Murdur Hemanth, Faizan Ahmed
 
 ## References
 
-- P. Xie et al. *SwitchLingua: The First Large-Scale Multilingual and Multi-Ethnic Code-Switching Dataset.* NeurIPS 2025.
-- A. Conneau et al. *Unsupervised Cross-lingual Representation Learning at Scale.* ACL 2020 (XLM-R).
-- A. Yang et al. *Qwen3 Technical Report.* arXiv:2505.09388, 2025.
-- T. Solorio and Y. Liu. *Learning to Predict Code-Switching Points.* EMNLP 2008.
+Xie et al. *SwitchLingua* (NeurIPS 2025) · Conneau et al. *XLM-R* (ACL 2020) · Yang et al. *Qwen3 Technical Report* (arXiv:2505.09388) · Solorio & Liu. *Learning to Predict Code-Switching Points* (EMNLP 2008).
 
 ## License
 
